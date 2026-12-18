@@ -1445,18 +1445,24 @@ function drawPiece(p){
  const poly=placementPoly(p);
  const pts=poly.map(v=>{let q=boardPoint(v[0],v[1]);return q.join(',')}).join(' ');
  const g=svgEl('g',{class:'piece'+(p.invalid?' invalid':'')});
- g.setAttribute('style','filter:drop-shadow(0 2px 4px rgba(0,0,0,0.45)) drop-shadow(0 0 2px rgba(255,255,255,0.25))');
+ const vis=svgEl('g',{});
+ vis.setAttribute('style','filter:drop-shadow(0 2px 4px rgba(0,0,0,0.45)) drop-shadow(0 0 2px rgba(255,255,255,0.25))');
  const gid='g3d_'+String(p.id||p.defId||'x').replace(/[^a-zA-Z0-9_]/g,'_');
- appendGem3DFill(g, poly, pts, p.color, gid);
- appendClippedGrid(g, poly, 'sgrid_'+gid, p.color==='black');
+ appendGem3DFill(vis, poly, pts, p.color, gid);
+ appendClippedGrid(vis, poly, 'sgrid_'+gid, p.color==='black');
+ g.appendChild(vis);
  if(G.revealSecret && isHiddenSecret(p)){
-   g.appendChild(svgEl('polygon',{points:pts,fill:'none',stroke:'#16a34a','stroke-width':4,'stroke-linejoin':'round'}));
+   g.appendChild(svgEl('polygon',{points:pts,fill:'none',stroke:'#16a34a','stroke-width':4,'stroke-linejoin':'round','pointer-events':'none'}));
  }
  if(G.selectedPiece===p.id && G.editMode){
-   // editace: tenká čárkovaná oranžová
-   g.appendChild(svgEl('polygon',{points:pts,fill:'none',stroke:'#f97316','stroke-width':1.5,'stroke-dasharray':'5 4','stroke-linejoin':'round'}));
+   g.appendChild(svgEl('polygon',{points:pts,fill:'none',stroke:'#f97316','stroke-width':1.5,'stroke-dasharray':'5 4','stroke-linejoin':'round','pointer-events':'none'}));
  }
- g.addEventListener('pointerdown',e=>startDrag(e,p.id));
+ const hit=svgEl('polygon',{points:pts,fill:'#ffffff','fill-opacity':'0.001',stroke:'none','pointer-events':'all'});
+ hit.style.cursor='grab';
+ g.appendChild(hit);
+ const onDown=e=>{ e.preventDefault(); e.stopPropagation(); startDrag(e,p.id); };
+ g.addEventListener('pointerdown', onDown);
+ hit.addEventListener('pointerdown', onDown);
  svg.appendChild(g);
 }
 function appendClippedGrid(g, poly, clipId, onBlack){
@@ -1483,20 +1489,30 @@ function drawVirtualPiece(p){
  const poly=placementPoly(p), pts=poly.map(v=>{let q=boardPoint(v[0],v[1]);return q.join(',')}).join(' ');
  const g=svgEl('g',{class:'virtualPiece'+(G.selectedPiece===p.id?' selected':'')});
  const inv=p.invalid;
+ // vizuál v podskupině (filter ve Firefoxu jinak kazí hit-testing)
+ const vis=svgEl('g',{});
  if(inv){
-   g.appendChild(svgEl('polygon',{points:pts,fill:'#ef4444',stroke:'none','fill-opacity':0.4}));
+   vis.appendChild(svgEl('polygon',{points:pts,fill:'#ef4444',stroke:'none','fill-opacity':0.4}));
  } else {
-   g.setAttribute('style','filter:drop-shadow(0 2px 4px rgba(0,0,0,0.45)) drop-shadow(0 0 2px rgba(255,255,255,0.25))');
+   vis.setAttribute('style','filter:drop-shadow(0 2px 4px rgba(0,0,0,0.45)) drop-shadow(0 0 2px rgba(255,255,255,0.25))');
    const gid='vg3d_'+String(p.id||'x').replace(/[^a-zA-Z0-9_]/g,'_');
-   appendGem3DFill(g, poly, pts, p.color, gid);
-   appendClippedGrid(g, poly, 'vgrid_'+gid, p.color==='black');
+   appendGem3DFill(vis, poly, pts, p.color, gid);
+   appendClippedGrid(vis, poly, 'vgrid_'+gid, p.color==='black');
  }
+ g.appendChild(vis);
  if(G.selectedPiece===p.id)
-   g.appendChild(svgEl('polygon',{points:pts,fill:'none',stroke:'#f97316','stroke-width':1.5,'stroke-dasharray':'5 4','stroke-linejoin':'round'}));
- g.addEventListener('pointerdown',e=>{
+   g.appendChild(svgEl('polygon',{points:pts,fill:'none',stroke:'#f97316','stroke-width':1.5,'stroke-dasharray':'5 4','stroke-linejoin':'round','pointer-events':'none'}));
+ // neviditelný hit-target nahoře – Firefox spolehlivě chytí pointer
+ const hit=svgEl('polygon',{points:pts,fill:'#ffffff','fill-opacity':'0.001',stroke:'none','pointer-events':'all'});
+ hit.style.cursor='grab';
+ g.appendChild(hit);
+ const onDown=e=>{
+   e.preventDefault();
    e.stopPropagation();
    if(G.phase==='play' && !G.revealSecret) startDrag(e,p.id);
- });
+ };
+ g.addEventListener('pointerdown', onDown);
+ hit.addEventListener('pointerdown', onDown);
  svg.appendChild(g);
 }
 function oppositeLabel(lab){
@@ -1552,69 +1568,89 @@ function svgLocalPoint(evt){
 // k jiné poloze). Bílý diamant (čtverec) má zamčené obojí (fixedOrientation) – rotace
 // i flip jsou u něj zbytečné, tvar vypadá při každé poloze stejně.
 // Tažení = přesun. Klik mimo = zrušení výběru.
-let pieceClickTimer=null, pieceClickCount=0, pieceDragMoved=false;
-
-function startDrag(evt,id){
- if(G.phase!=='play' || G.revealSecret) return;
- evt.stopPropagation();
- const list = G.guessPieces;
- const p=list.find(x=>x.id===id); if(!p)return;
- const wasSelected = G.selectedPiece===id;
- G.selectedPiece=id;
- G.editMode=true;
- pieceDragMoved=false;
- G.drag={id,off:[0,0],startX:evt.clientX,startY:evt.clientY,wasSelected,noMove:false};
- const pos=svgLocalPoint(evt);
- G.drag.off=[pos[0]-p.x,pos[1]-p.y];
- try{svg.setPointerCapture(evt.pointerId)}catch(e){}
- renderAll();
-}
-
-function flipPieceHorizontal(p){
- // Překlopení kolem vodorovné osy: invertovat Y relativně k bounding boxu
- const poly=placementPoly(p);
- const b=bbox(poly);
- const cy=(b.miny+b.maxy)/2;
- // Nové verts: rotace 0 + scale Y -1, pak normalizace
- p.flipY = !(p.flipY);
- // Jednodušší: rotace o 180 a posun, nebo explicitní flip
- // Pro isosceles a para: rot + 180 často stačí, ale pro správný flip:
- const def=pieceDef(p.defId||p.id);
- let vs=def.verts.map(([vx,vy])=>[vx, -vy]);
- const minx=Math.min(...vs.map(v=>v[0])), miny=Math.min(...vs.map(v=>v[1]));
- // Uložíme flip jako součást rotace – prakticky přidáme 180 a upravíme
- p.rot = (p.rot + 180) % 360;
- const snap=nearestValidPosition(p,p.x,p.y);
- if(snap){Object.assign(p,snap);p.invalid=false} else p.invalid=true;
-}
+let pieceClickTimer=null, pieceClickCount=0, pieceDragMoved=false, ignoreBoardClickUntil=0;
 
 function activePieceList(){
  return G.guessPieces;
 }
-svg.addEventListener('pointermove',evt=>{
+
+function unbindPieceDragListeners(){
+ document.removeEventListener('pointermove', onPiecePointerMove, true);
+ document.removeEventListener('pointerup', onPiecePointerUp, true);
+ document.removeEventListener('pointercancel', onPiecePointerUp, true);
+}
+
+function onPiecePointerMove(evt){
  if(!G.drag)return;
  const dx=evt.clientX-G.drag.startX, dy=evt.clientY-G.drag.startY;
- if(Math.hypot(dx,dy)>6) pieceDragMoved=true;
+ const dist=Math.hypot(dx,dy);
+ if(dist<=8) return; // čistý klik – ve Firefoxu i drobný pohyb; NEpřekreslovat DOM
+ if(!pieceDragMoved){
+  pieceDragMoved=true;
+  // první skutečný drag: zrušit čekající rotaci/flip
+  clearTimeout(pieceClickTimer);
+  pieceClickCount=0;
+ }
  const list=activePieceList();
- const p=list.find(x=>x.id===G.drag.id);if(!p)return;
+ const p=list.find(x=>x.id===G.drag.id); if(!p)return;
  const pos=svgLocalPoint(evt);
  p.x=pos[0]-G.drag.off[0]; p.y=pos[1]-G.drag.off[1];
- // Kontrola pravidel na obou deskách
  p.invalid=!validPlacement(p,list,p.id);
  drawBoard();
-});
+}
 
-svg.addEventListener('pointerup',evt=>{
+function applyPieceClickAction(id, count){
+ const list=activePieceList();
+ const cur=list.find(x=>x.id===id);
+ console.log('[Orapa] applyPieceClickAction', {id, count, found:!!cur, selected:G.selectedPiece, rot:cur&&cur.rot, flipX:cur&&cur.flipX});
+ if(!cur) return;
+ const def=pieceDef(cur.defId||cur.id);
+ if(def.fixedOrientation){
+  showToast(t('toastNoRotFlip'), 'info');
+ } else if(count<=1){
+  cur.rot=(cur.rot+90)%360;
+  const snap=nearestValidPosition(cur,cur.x,cur.y,list);
+  if(snap){Object.assign(cur,snap);cur.invalid=false} else cur.invalid=!validPlacement(cur,list,cur.id);
+  showToast(t('toastRotated'), 'ok');
+  console.log('[Orapa] rotated ->', cur.rot);
+ } else {
+  if(!def.chiral){
+   cur.rot=(cur.rot+90)%360;
+   const snap=nearestValidPosition(cur,cur.x,cur.y,list);
+   if(snap){Object.assign(cur,snap);cur.invalid=false} else cur.invalid=!validPlacement(cur,list,cur.id);
+   showToast(t('toastRotated'), 'ok');
+   console.log('[Orapa] rotated (non-chiral 2x) ->', cur.rot);
+  } else {
+   cur.flipX = !cur.flipX;
+   const snap=nearestValidPosition(cur,cur.x,cur.y,list);
+   if(snap){Object.assign(cur,snap);cur.invalid=false} else cur.invalid=!validPlacement(cur,list,cur.id);
+   showToast(t('toastFlipped'), 'ok');
+   console.log('[Orapa] flipped ->', cur.flipX);
+  }
+ }
+ // výběr držet
+ G.selectedPiece=id;
+ G.editMode=true;
+ ignoreBoardClickUntil=Date.now()+600;
+ renderAll();
+}
+
+function onPiecePointerUp(evt){
  if(!G.drag)return;
+ unbindPieceDragListeners();
+ try{ if(evt && evt.pointerId!=null) svg.releasePointerCapture(evt.pointerId); }catch(e){}
  const id=G.drag.id;
  const wasSelected=!!G.drag.wasSelected;
- const noMove=!!G.drag.noMove;
  const list=activePieceList();
  const p=list.find(x=>x.id===id);
+ const moved=pieceDragMoved;
  G.drag=null;
- if(!p){renderAll();return;}
- if(pieceDragMoved && !noMove){
-  // Přesun mimo desku = odebrat zpět do zásobníku
+ // následující click na desku (po rebuild DOM) ignorovat – jinak Firefox zruší výběr
+ ignoreBoardClickUntil=Date.now()+600;
+ console.log('[Orapa] pointerup', {id, wasSelected, moved, selected:G.selectedPiece});
+ if(!p){ renderAll(); return; }
+
+ if(moved){
   const bb=bbox(placementPoly(p));
   const outside = bb.maxx < -0.2 || bb.maxy < -0.2 || bb.minx > W+0.2 || bb.miny > H+0.2
     || (p.x < -1.5 || p.y < -1.5 || p.x > W+0.5 || p.y > H+0.5);
@@ -1634,48 +1670,84 @@ svg.addEventListener('pointerup',evt=>{
    p.invalid=!validPlacement(p,list,p.id);
   }
   pieceClickCount=0;
+  G.selectedPiece=id;
+  G.editMode=true;
   renderAll();
   return;
  }
- // 1. klik na neoznačený = jen výběr; další kliky = rotace / 2× flip
+
+ // Čistý klik bez tažení
  if(!wasSelected){
   pieceClickCount=0;
+  G.selectedPiece=id;
+  G.editMode=true;
+  console.log('[Orapa] select only', id);
   renderAll();
   return;
  }
+ // už byl vybraný → rotace / flip
  pieceClickCount++;
  clearTimeout(pieceClickTimer);
+ const countNow=pieceClickCount;
+ console.log('[Orapa] schedule action count=', countNow, 'id=', id);
  pieceClickTimer=setTimeout(()=>{
-  const def=pieceDef(p.defId||p.id);
-  if(def.fixedOrientation){
-   showToast(t('toastNoRotFlip'), 'info');
-  } else if(pieceClickCount===1){
-   p.rot=(p.rot+90)%360;
-   const snap=nearestValidPosition(p,p.x,p.y,list);
-   if(snap){Object.assign(p,snap);p.invalid=false} else p.invalid=!validPlacement(p,list,p.id);
-   showToast(t('toastRotated'), 'ok');
-  } else if(pieceClickCount>=2){
-   if(!def.chiral){
-    showToast(t('toastOnlyRot'), 'info');
-   } else {
-    p.flipX = !p.flipX;
-    const snap=nearestValidPosition(p,p.x,p.y,list);
-    if(snap){Object.assign(p,snap);p.invalid=false} else p.invalid=!validPlacement(p,list,p.id);
-    showToast(t('toastFlipped'), 'ok');
-   }
-  }
+  applyPieceClickAction(id, countNow);
   pieceClickCount=0;
-  renderAll();
- }, 280);
-});
+ }, 320);
+}
 
-svg.addEventListener('pointercancel',()=>{G.drag=null;renderAll()});
+function startDrag(evt,id){
+ if(G.phase!=='play' || G.revealSecret) return;
+ if(evt.cancelable) evt.preventDefault();
+ evt.stopPropagation();
+ const list = G.guessPieces;
+ const p=list.find(x=>x.id===id); if(!p)return;
+ const wasSelected = G.selectedPiece===id;
+ G.selectedPiece=id;
+ G.editMode=true;
+ pieceDragMoved=false;
+ ignoreBoardClickUntil=Date.now()+600;
+ const pos=svgLocalPoint(evt);
+ G.drag={
+  id,
+  off:[pos[0]-p.x, pos[1]-p.y],
+  startX:evt.clientX,
+  startY:evt.clientY,
+  wasSelected,
+  pointerId:evt.pointerId
+ };
+ console.log('[Orapa] pointerdown', {id, wasSelected, selected:G.selectedPiece});
+ unbindPieceDragListeners();
+ document.addEventListener('pointermove', onPiecePointerMove, true);
+ document.addEventListener('pointerup', onPiecePointerUp, true);
+ document.addEventListener('pointercancel', onPiecePointerUp, true);
+ try{ svg.setPointerCapture(evt.pointerId); }catch(e){}
+ // Při čistém klikání NEpřekreslovat v pointerdown (Firefox: click pak trefil board a zrušil výběr).
+ // Orámování se dokreslí až na pointerup / po akci.
+ if(!wasSelected){
+  requestAnimationFrame(()=>{
+   // jen pokud stále držíme / ještě neup
+   if(G.selectedPiece!==id) return;
+   if(G.drag && G.drag.id===id && !pieceDragMoved){
+    // lehký redraw výběru až po uvolnění řeší onPiecePointerUp
+    return;
+   }
+  });
+ }
+}
 
 svg.addEventListener('click',evt=>{
  if(G.phase!=='play' || G.revealSecret) return;
  if(G.editMode){
-  if(evt.target===svg || evt.target.tagName==='rect' || evt.target.tagName==='line'){
-   if(G.selectedPiece){G.selectedPiece=null; pieceClickCount=0; renderAll();}
+  if(Date.now() < ignoreBoardClickUntil){
+   console.log('[Orapa] board click ignored (after piece)');
+   return;
+  }
+  const tag=(evt.target && evt.target.tagName||'').toLowerCase();
+  // zrušit výběr jen klikem na prázdnou desku, ne na drahokam (polygon/g)
+  if(evt.target===svg || tag==='rect' || tag==='line'){
+   console.log('[Orapa] deselect via board click', tag);
+   if(G.selectedPiece){G.selectedPiece=null; pieceClickCount=0; G.editMode=false; renderAll();}
   }
   return;
  }
